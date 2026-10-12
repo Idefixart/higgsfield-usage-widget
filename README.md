@@ -1,8 +1,10 @@
 # Higgsfield Usage Widget
 
 A lightweight macOS menu bar app + desktop widget that shows your Higgsfield
-credit balance in real time — balance sparkline, per-model spend breakdown
-(credits + generation count over 7d/30d/all), and recent transactions.
+credits in Higgsfield's own look — a ring for what is left since your last
+top-up, today / 7-day spend, how many days the balance lasts at that pace, and
+net spend per model (refunds for failed generations are subtracted). Several
+Higgsfield accounts can be connected and switched from the header.
 
 Data comes from the official `higgsfield` CLI (`higgsfield account status`,
 `higgsfield account transactions`) — no API keys, no cookies, read-only.
@@ -45,7 +47,8 @@ open it: **right-click the app → Open → Open**. If it still refuses:
 xattr -dr com.apple.quarantine "/Applications/Higgsfield Usage.app"
 ```
 
-Then click the glyph in the menu bar and sign in.
+Then click the glyph in the menu bar and sign in. Opening the app again from
+Finder or Spotlight also opens the panel.
 
 ## Build
 
@@ -61,34 +64,55 @@ refresh token there. If the app used that same file, it and your terminal would
 invalidate each other's session — refreshing from one side makes the other
 side's token stale, and the CLI then deletes the credentials outright.
 
-So the app runs the CLI with `HOME` pointed at
-`~/Library/Application Support/HiggsfieldUsage/cli-home`, giving it an
-independent session. Your workspace selection is copied over on first run; the
-credentials deliberately are not. Signing in on the command line and signing in
-here are separate, and neither disturbs the other.
+So the app runs the CLI with `HOME` pointed at a private folder per account,
+`~/Library/Application Support/HiggsfieldUsage/accounts/<id>`, giving each
+account an independent session, and runs one CLI command per account at a time
+for the same reason. Signing in on the command line and signing in here are
+separate, and neither disturbs the other.
 
 ## Tests
 
-Core logic (parsing, history dedupe, aggregation, snapshot IO) is a SwiftPM
-library:
+Core logic (parsing, history dedupe, net spend and runway metrics, accounts and
+migration, snapshot IO) is a SwiftPM library:
 
 ```bash
 swift test
 ```
 
+## Accounts
+
+Click the account chip at the top of the panel to switch accounts, add one
+(**Add account** runs the browser sign-in for whoever is logged in to
+higgsfield.ai in that browser — switch there first), or sign one out. Each
+account has its own CLI session and history, so they never sign each other out.
+Adding an account that is already connected just refreshes its session.
+
 ## Configuration
 
-Click the bolt in the menu bar → Settings:
-refresh interval (1–15 min), low-credit warning threshold, launch at login,
-language (EN/DE). Config: `~/.higgsfield-usage-widget/config.json`.
-Local history: `transactions.json`, `balance-history.json` (same folder).
-History accumulates across refreshes, so per-model stats reach further back
-than the API's transaction page.
+Gear icon in the panel → Settings: language (EN/DE), refresh interval
+(1–15 min), low-credit warning threshold, launch at login.
+
+- Config: `~/.higgsfield-usage-widget/config.json`
+- Accounts: `~/.higgsfield-usage-widget/accounts.json`
+- History per account: `~/.higgsfield-usage-widget/accounts/<id>/`
+  (`transactions.json`, `balance-history.json`), accumulated across refreshes so
+  per-model stats reach further back than the API's transaction page
+- CLI session per account: `~/Library/Application Support/HiggsfieldUsage/accounts/<id>/`
+
+Upgrading from 1.x moves the existing session and history into the first
+account automatically; no new sign-in is needed.
+
+Below the warning threshold the ring turns red and the menu bar glyph gets a
+dot. The menu bar item itself never uses colour: macOS 26 hides status items
+that do.
 
 ## Project layout
 
 ```
-main.swift / AppSupport.swift / Store.swift / Views.swift   menu bar app
+main.swift, MenuBarController.swift, Session.swift,
+Panel.swift, CLI.swift, AppSupport.swift, Store.swift        menu bar app
+UI/                                                         SwiftUI views and Higgsfield theme
+Fonts/                                                      Inter, IBM Plex Mono (OFL)
 HiggsfieldWidget.swift                                      WidgetKit extension
 Sources/HiggsfieldUsageCore/                                testable core logic
 build.sh / install.sh / package.sh                          build & distribution
