@@ -28,6 +28,30 @@ final class AggregationTests: XCTestCase {
         XCTAssertEqual(stats[1].generations, 2)
     }
 
+    func testBreakdownNetsRefundsPerModel() {
+        let txs = [
+            tx("Seedance 2.5", -42, daysAgo: 1),
+            tx("Seedance 2.5", -42, daysAgo: 1),
+            tx("Seedance 2.5", 42, daysAgo: 1, action: "refund"),
+            tx("Credit Package", 500, daysAgo: 1, action: "grant"),
+        ]
+        let stats = Aggregation.modelBreakdown(txs, window: .all, now: now)
+        XCTAssertEqual(stats.count, 1)
+        XCTAssertEqual(stats[0].creditsSpent, 42)
+        XCTAssertEqual(stats[0].generations, 1)
+    }
+
+    func testBreakdownDropsFullyRefundedModels() {
+        let txs = [tx("Kling 3.0", -2, daysAgo: 1), tx("Kling 3.0", 2, daysAgo: 1, action: "refund")]
+        XCTAssertTrue(Aggregation.modelBreakdown(txs, window: .all, now: now).isEmpty)
+    }
+
+    func testDeductCountsCreditsButNotGenerations() {
+        let stats = Aggregation.modelBreakdown([tx("Adjustment", -3, daysAgo: 1, action: "deduct")], window: .all, now: now)
+        XCTAssertEqual(stats.first?.creditsSpent, 3)
+        XCTAssertEqual(stats.first?.generations, 0)
+    }
+
     func testBreakdownTiesBreakOnNameForDeterministicOrder() {
         let txs = [
             tx("Zulu", -10, daysAgo: 1),
@@ -80,19 +104,6 @@ final class AggregationTests: XCTestCase {
         let bad = Transaction(displayName: "A", credits: -2, action: "spend", createdAt: "garbage")
         XCTAssertTrue(Aggregation.modelBreakdown([bad], window: .days7, now: now).isEmpty)
         XCTAssertEqual(Aggregation.modelBreakdown([bad], window: .all, now: now).first?.generations, 1)
-    }
-
-    func testSparklinePassthroughWhenSmall() {
-        let pts = (0..<10).map { BalancePoint(timestamp: Date(timeIntervalSince1970: Double($0)), credits: Double($0)) }
-        XCTAssertEqual(Aggregation.sparkline(pts), (0..<10).map(Double.init))
-    }
-
-    func testSparklineDownsamples() {
-        let pts = (0..<120).map { BalancePoint(timestamp: Date(timeIntervalSince1970: Double($0)), credits: Double($0)) }
-        let out = Aggregation.sparkline(pts, maxPoints: 60)
-        XCTAssertEqual(out.count, 60)
-        XCTAssertEqual(out.first!, 0.5, accuracy: 0.001)   // avg of 0,1
-        XCTAssertEqual(out.last!, 118.5, accuracy: 0.001)  // avg of 118,119
     }
 
     func testSnapshotCodableRoundtrip() throws {

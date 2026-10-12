@@ -46,36 +46,35 @@ public enum Aggregation {
         return Coverage(oldest: oldest, days: max(0, now.timeIntervalSince(oldest) / 86400))
     }
 
-    /// Per-model spend over a window. Only "spend" transactions count; one
-    /// spend transaction == one generation. Sorted by credits spent, desc.
+    /// Below this a model's net spend is float dust from offsetting refunds.
+    static let minimumCredits = 0.0001
+
+    /// Net per-model spend over a window: spends and deductions count,
+    /// refunds give back, grants are ignored. Generations are spends minus
+    /// refunds — a refunded generation produced nothing. Models refunded down
+    /// to zero drop out. Sorted by credits, descending.
     public static func modelBreakdown(_ txs: [Transaction], window: StatsWindow, now: Date = Date()) -> [ModelStat] {
         let cutoff = window.days.map { now.addingTimeInterval(-$0 * 86400) }
         var spent: [String: Double] = [:]
         var count: [String: Int] = [:]
-        for tx in txs where tx.action == "spend" {
+        for tx in txs {
+            let consumed = Metrics.consumption(of: tx)
+            guard consumed != 0 else { continue }
             if let cutoff {
                 guard let d = tx.date, d >= cutoff else { continue }
             }
-            spent[tx.displayName, default: 0] += abs(tx.credits)
-            count[tx.displayName, default: 0] += 1
+            spent[tx.displayName, default: 0] += consumed
+            switch tx.action {
+            case "spend": count[tx.displayName, default: 0] += 1
+            case "refund": count[tx.displayName, default: 0] -= 1
+            default: break
+            }
         }
         // Ties break on name — dictionary iteration order is randomized per
         // process, so without it equal-spend rows shuffle between launches.
         return spent
-            .map { ModelStat(name: $0.key, creditsSpent: $0.value, generations: count[$0.key] ?? 0) }
+            .filter { $0.value > minimumCredits }
+            .map { ModelStat(name: $0.key, creditsSpent: $0.value, generations: max(0, count[$0.key] ?? 0)) }
             .sorted { $0.creditsSpent == $1.creditsSpent ? $0.name < $1.name : $0.creditsSpent > $1.creditsSpent }
-    }
-
-    /// Bucket-averaged downsampling for the balance sparkline.
-    public static func sparkline(_ points: [BalancePoint], maxPoints: Int = 60) -> [Double] {
-        let values = points.map(\.credits)
-        guard values.count > maxPoints, maxPoints > 0 else { return values }
-        let bucketSize = Double(values.count) / Double(maxPoints)
-        return (0..<maxPoints).map { i in
-            let start = Int(Double(i) * bucketSize)
-            let end = min(values.count, max(Int(Double(i + 1) * bucketSize), start + 1))
-            let slice = values[start..<end]
-            return slice.reduce(0, +) / Double(slice.count)
-        }
     }
 }
