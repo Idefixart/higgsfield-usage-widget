@@ -48,12 +48,32 @@ enum AppAssets {
 
     /// Menu bar glyphs sit around 15pt in a 22pt bar. Template mode lets macOS
     /// invert it for light/dark menu bars instead of us guessing.
-    static func menuBarIcon(height: CGFloat = 15) -> NSImage? {
+    static func menuBarIcon(height: CGFloat = 15, badged: Bool = false) -> NSImage? {
         guard let img = logo?.copy() as? NSImage else { return nil }
         let aspect = img.size.height > 0 ? img.size.width / img.size.height : 1
         img.size = NSSize(width: height * aspect, height: height)
         img.isTemplate = true
-        return img
+        return badged ? withBadge(img) : img
+    }
+
+    /// The glyph with a solid dot at its top-right corner, still a template:
+    /// the menu bar on macOS 26 hides any status item that carries colour.
+    private static func withBadge(_ glyph: NSImage) -> NSImage {
+        let dot: CGFloat = 6
+        let size = NSSize(width: glyph.size.width + dot / 2, height: glyph.size.height)
+        let badged = NSImage(size: size, flipped: false) { _ in
+            glyph.draw(in: NSRect(origin: .zero, size: glyph.size))
+            let ring = NSRect(x: size.width - dot - 1, y: size.height - dot - 1, width: dot + 2, height: dot + 2)
+            // Punch a gap around the dot so it reads as a badge, not a blob.
+            NSGraphicsContext.current?.compositingOperation = .clear
+            NSBezierPath(ovalIn: ring).fill()
+            NSGraphicsContext.current?.compositingOperation = .sourceOver
+            NSColor.black.setFill()
+            NSBezierPath(ovalIn: ring.insetBy(dx: 1, dy: 1)).fill()
+            return true
+        }
+        badged.isTemplate = true
+        return badged
     }
 }
 

@@ -50,3 +50,34 @@ final class ModelsTests: XCTestCase {
         XCTAssertEqual(back[0].dedupeKey, tx.dedupeKey)
     }
 }
+
+final class TransactionPageTests: XCTestCase {
+    /// The API moved from a bare array to a `{cursor, items}` envelope; a
+    /// decoder that only knows the array silently drops every refresh.
+    func testEnvelopeDecoding() throws {
+        let json = #"{"cursor":"3","items":[{"action":"spend","created_at":"2026-10-10T13:37:43.673064Z","credits":-0.25,"display_name":"GPT Image 2.5 Flare"}]}"#
+        let page = try APIDecode.transactionPage(from: Data(json.utf8))
+        XCTAssertEqual(page.items.count, 1)
+        XCTAssertEqual(page.items[0].displayName, "GPT Image 2.5 Flare")
+        XCTAssertEqual(page.nextCursor, "3")
+    }
+
+    func testEnvelopeWithoutCursorEndsPaging() throws {
+        let json = #"{"cursor":null,"items":[]}"#
+        let page = try APIDecode.transactionPage(from: Data(json.utf8))
+        XCTAssertTrue(page.items.isEmpty)
+        XCTAssertNil(page.nextCursor)
+    }
+
+    func testNumericCursorIsAccepted() throws {
+        let json = #"{"cursor":200,"items":[]}"#
+        XCTAssertEqual(try APIDecode.transactionPage(from: Data(json.utf8)).nextCursor, "200")
+    }
+
+    func testLegacyBareArrayStillDecodes() throws {
+        let json = #"[{"display_name":"X","credits":-2,"action":"spend","created_at":"2026-07-28T11:47:55Z"}]"#
+        let page = try APIDecode.transactionPage(from: Data(json.utf8))
+        XCTAssertEqual(page.items.count, 1)
+        XCTAssertNil(page.nextCursor)
+    }
+}

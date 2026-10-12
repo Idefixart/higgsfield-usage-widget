@@ -81,11 +81,56 @@ public struct Transaction: Codable, Equatable, Hashable {
     public var dedupeKey: String { "\(createdAt)|\(displayName)|\(credits)" }
 }
 
+/// One page of `account transactions`. `nextCursor` is what the CLI wants as
+/// `--cursor` for the following page; nil means there is nothing further.
+public struct TransactionPage: Equatable {
+    public let items: [Transaction]
+    public let nextCursor: String?
+
+    public init(items: [Transaction], nextCursor: String?) {
+        self.items = items
+        self.nextCursor = nextCursor
+    }
+}
+
 public enum APIDecode {
     public static func status(from data: Data) throws -> AccountStatus {
         try JSONDecoder().decode(AccountStatus.self, from: data)
     }
     public static func transactions(from data: Data) throws -> [Transaction] {
-        try JSONDecoder().decode([Transaction].self, from: data)
+        try transactionPage(from: data).items
+    }
+
+    private struct Envelope: Decodable {
+        let items: [Transaction]
+        let cursor: String?
+
+        enum CodingKeys: String, CodingKey { case items, cursor }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            items = try c.decodeIfPresent([Transaction].self, forKey: .items) ?? []
+            // The cursor arrives as a string today; accept a number too so a
+            // quiet type change upstream cannot stall paging again.
+            if let s = try? c.decodeIfPresent(String.self, forKey: .cursor) {
+                cursor = s
+            } else if let n = try? c.decodeIfPresent(Int.self, forKey: .cursor) {
+                cursor = String(n)
+            } else {
+                cursor = nil
+            }
+        }
+    }
+
+    /// The API answered with a bare array until autumn 2026 and with a
+    /// `{cursor, items}` envelope since. Both are accepted so the app keeps
+    /// working against either.
+    public static func transactionPage(from data: Data) throws -> TransactionPage {
+        let decoder = JSONDecoder()
+        if let env = try? decoder.decode(Envelope.self, from: data) {
+            let cursor = env.cursor.flatMap { $0.isEmpty ? nil : $0 }
+            return TransactionPage(items: env.items, nextCursor: cursor)
+        }
+        return TransactionPage(items: try decoder.decode([Transaction].self, from: data), nextCursor: nil)
     }
 }

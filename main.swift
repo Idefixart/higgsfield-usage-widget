@@ -43,7 +43,10 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             .sink { [weak self] _ in
                 guard let self, let btn = self.statusItem.button else { return }
                 btn.title = self.store.menuBarTitle
-                btn.contentTintColor = self.store.isLow ? .systemRed : nil
+                // macOS 26 drops a status item from the menu bar outright as
+                // soon as it carries colour (tint or attributed text) — so the
+                // low-credit warning has to be a monochrome badge instead.
+                btn.image = AppAssets.menuBarIcon(badged: self.store.isLow) ?? btn.image
             }
             .store(in: &cancellables)
     }
@@ -85,34 +88,39 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     static let maxPages = 12
 
     private func fetchTransactions() {
-        fetchTransactionPage(offset: 0, page: 1, collected: [])
+        fetchTransactionPage(cursor: nil, page: 1, collected: [])
     }
 
-    /// `--cursor` is a row offset, not an id or timestamp — the CLI parses it
-    /// with ParseInt and the API skips that many rows.
-    private func fetchTransactionPage(offset: Int, page: Int, collected: [Transaction]) {
+    /// `--cursor` takes whatever the previous page handed back; the API still
+    /// treats it as a row offset, but it is passed through opaquely.
+    private func fetchTransactionPage(cursor: String?, page: Int, collected: [Transaction]) {
         var args = ["account", "transactions", "--size", "\(Self.pageSize)"]
-        if offset > 0 { args += ["--cursor", "\(offset)"] }
+        if let cursor { args += ["--cursor", cursor] }
 
         cli.run(args) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
                 guard case .success(let data) = result,
-                      let page1 = try? APIDecode.transactions(from: data) else {
+                      let fetched = try? APIDecode.transactionPage(from: data) else {
                     // A failed first page means no fresh breakdown at all; a
                     // failed later page just means less depth than hoped.
                     self.finishTransactions(collected, stale: collected.isEmpty)
                     return
                 }
 
-                let merged = HistoryMerge.merge(existing: collected, new: page1)
+                let merged = HistoryMerge.merge(existing: collected, new: fetched.items)
                 // Stop on a short page (end of history), on a page that added
-                // nothing new (guards against an offset the API ignores, which
+                // nothing new (guards against a cursor the API ignores, which
                 // would otherwise loop forever), once the history is deep
                 // enough, or at the page ceiling.
                 let gainedRows = merged.count > collected.count
                 let deepEnough = (Aggregation.coverage(merged)?.days ?? 0) >= Self.targetHistoryDays
-                guard page1.count == Self.pageSize,
+                // Legacy bare-array responses carry no cursor; fall back to
+                // the row offset they used to expect.
+                // Paging only continues past full pages, so that offset is
+                // exactly page * pageSize.
+                let next = fetched.nextCursor ?? "\(page * Self.pageSize)"
+                guard fetched.items.count == Self.pageSize,
                       gainedRows,
                       !deepEnough,
                       page < Self.maxPages
@@ -120,7 +128,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                     self.finishTransactions(merged, stale: false)
                     return
                 }
-                self.fetchTransactionPage(offset: offset + page1.count, page: page + 1, collected: merged)
+                self.fetchTransactionPage(cursor: next, page: page + 1, collected: merged)
             }
         }
     }
