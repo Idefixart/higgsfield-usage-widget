@@ -8,7 +8,8 @@ APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 APP_ID="com.higgsfield.usage-widget"
 WIDGET_ID="$APP_ID.HiggsfieldUsageWidget"
 TARGET="arm64-apple-macos14"
-VERSION="1.0.0"
+VERSION="2.0.0"
+CORE=("$SCRIPT_DIR/Sources/HiggsfieldUsageCore/"*.swift)
 
 echo "Building $APP_NAME..."
 
@@ -17,24 +18,32 @@ mkdir -p "$BUILD_DIR"
 
 # --- Compile main app (main.swift has top-level code) ---
 swiftc "$SCRIPT_DIR/main.swift" \
+    "$SCRIPT_DIR/MenuBarController.swift" \
+    "$SCRIPT_DIR/Session.swift" \
+    "$SCRIPT_DIR/Panel.swift" \
     "$SCRIPT_DIR/AppSupport.swift" \
+    "$SCRIPT_DIR/CLI.swift" \
     "$SCRIPT_DIR/Store.swift" \
-    "$SCRIPT_DIR/Views.swift" \
-    "$SCRIPT_DIR/Sources/HiggsfieldUsageCore/"*.swift \
+    "$SCRIPT_DIR/UI/"*.swift \
+    "${CORE[@]}" \
     -framework AppKit \
     -framework SwiftUI \
     -framework Combine \
     -framework WidgetKit \
+    -framework CoreText \
     -target "$TARGET" \
     -O \
     -o "$BUILD_DIR/HiggsfieldUsage"
 echo "App binary compiled."
 
-# --- Compile widget extension (@main WidgetBundle, no top-level code) ---
+# --- Compile widget extension: shares only the theme and the core ---
 swiftc "$SCRIPT_DIR/HiggsfieldWidget.swift" \
-    "$SCRIPT_DIR/Sources/HiggsfieldUsageCore/"*.swift \
+    "$SCRIPT_DIR/UI/Theme.swift" \
+    "${CORE[@]}" \
     -framework WidgetKit \
     -framework SwiftUI \
+    -framework AppKit \
+    -framework CoreText \
     -target "$TARGET" \
     -O \
     -o "$BUILD_DIR/HiggsfieldUsageWidgetExt"
@@ -42,11 +51,13 @@ echo "Widget binary compiled."
 
 # --- Assemble .app bundle ---
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
-mkdir -p "$APP_BUNDLE/Contents/Resources"
+mkdir -p "$APP_BUNDLE/Contents/Resources/Fonts"
 cp "$BUILD_DIR/HiggsfieldUsage" "$APP_BUNDLE/Contents/MacOS/HiggsfieldUsage"
 
 # Brand glyph, loaded at runtime as a template image for the menu bar
 cp "$SCRIPT_DIR/MenuBarIcon.pdf" "$APP_BUNDLE/Contents/Resources/MenuBarIcon.pdf"
+# Inter + IBM Plex Mono, picked up via ATSApplicationFontsPath
+cp "$SCRIPT_DIR/Fonts/"*.ttf "$APP_BUNDLE/Contents/Resources/Fonts/"
 
 # App icon: regenerate the .icns whenever the 1024px master is present
 if [ -f "$SCRIPT_DIR/AppIcon.png" ]; then
@@ -89,6 +100,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << PLIST
     <string>14.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>ATSApplicationFontsPath</key>
+    <string>Fonts</string>
 </dict>
 </plist>
 PLIST
@@ -96,10 +109,11 @@ PLIST
 # --- Assemble widget extension (.appex) inside Contents/PlugIns ---
 APPEX="$APP_BUNDLE/Contents/PlugIns/HiggsfieldUsageWidget.appex"
 mkdir -p "$APPEX/Contents/MacOS"
-mkdir -p "$APPEX/Contents/Resources"
+mkdir -p "$APPEX/Contents/Resources/Fonts"
 cp "$BUILD_DIR/HiggsfieldUsageWidgetExt" "$APPEX/Contents/MacOS/HiggsfieldUsageWidgetExt"
-# The extension resolves Bundle.main against itself, so it needs its own copy
+# The extension resolves Bundle.main against itself, so it needs its own copies
 cp "$SCRIPT_DIR/MenuBarIcon.pdf" "$APPEX/Contents/Resources/MenuBarIcon.pdf"
+cp "$SCRIPT_DIR/Fonts/"*.ttf "$APPEX/Contents/Resources/Fonts/"
 
 cat > "$APPEX/Contents/Info.plist" << PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -122,6 +136,8 @@ cat > "$APPEX/Contents/Info.plist" << PLIST
     <string>XPC!</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <key>ATSApplicationFontsPath</key>
+    <string>Fonts</string>
     <key>NSExtension</key>
     <dict>
         <key>NSExtensionPointIdentifier</key>

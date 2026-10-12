@@ -2,10 +2,21 @@ import SwiftUI
 import Combine
 import WidgetKit
 
+/// Observable state: the account registry plus every figure for the active
+/// account. Mutated on the main queue only.
 final class CreditsStore: ObservableObject {
+    // MARK: Accounts
+    @Published var registry = AccountRegistry() {
+        didSet { if registry != oldValue { accountFiles.save(registry) } }
+    }
+    @Published var isAccountMenuOpen = false
+    /// A short confirmation such as "already connected".
+    @Published var notice: String?
+
+    // MARK: Active account
     @Published var credits: Double?
-    @Published var plan: String = ""
-    @Published var email: String = ""
+    @Published var plan = ""
+    @Published var email = ""
     @Published var transactions: [Transaction] = []
     @Published var balancePoints: [BalancePoint] = []
     @Published var window: StatsWindow = .days7 { didSet { persistWindow() } }
@@ -37,7 +48,14 @@ final class CreditsStore: ObservableObject {
     var config = AppConfig.load() {
         didSet { language = Lang(rawValue: config.language) ?? .en }
     }
-    let files = HistoryFiles()
+    let accountFiles: AccountFiles
+    private var history: HistoryFiles?
+
+    init(accountFiles: AccountFiles = AccountFiles()) {
+        self.accountFiles = accountFiles
+    }
+
+    // MARK: Text
 
     func t(_ key: String, _ args: CVarArg...) -> String {
         let template = L10n.strings[key]?[language] ?? L10n.strings[key]?[.en] ?? key
@@ -45,13 +63,59 @@ final class CreditsStore: ObservableObject {
         return String(format: template, arguments: args)
     }
 
-    // MARK: Derived
-
-    var breakdown: [ModelStat] {
-        Aggregation.modelBreakdown(transactions, window: window)
+    /// CLI errors arrive either as l10n keys or as raw CLI text.
+    func localized(_ raw: String) -> String {
+        L10n.strings[raw] != nil ? t(raw) : raw
     }
-    var sparkValues: [Double] {
-        Aggregation.sparkline(balancePoints)
+
+    var locale: Locale { Locale(identifier: language.localeIdentifier) }
+
+    func relativeTime(_ date: Date, now: Date) -> String {
+        let f = RelativeDateTimeFormatter()
+        f.locale = locale
+        f.unitsStyle = .short
+        f.dateTimeStyle = .named
+        return f.localizedString(for: date, relativeTo: now)
+    }
+
+    // MARK: Accounts, derived
+
+    func label(for account: Account) -> String {
+        account.shortEmail ?? t("account.fallback", (registry.index(of: account.id) ?? 0) + 1)
+    }
+
+    func initial(for account: Account) -> String {
+        String(label(for: account).prefix(1)).uppercased()
+    }
+
+    var activeLabel: String { registry.active.map(label(for:)) ?? t("auth.title") }
+    var activeInitial: String { registry.active.map(initial(for:)) ?? "?" }
+
+    // MARK: Figures, derived
+
+    var breakdown: [ModelStat] { Aggregation.modelBreakdown(transactions, window: window) }
+    var todaySpent: Double { Metrics.spentToday(transactions) }
+    var weekSpent: Double { Metrics.spentLastWeek(transactions) }
+
+    var runwayDays: Double? {
+        credits.flatMap { Metrics.runwayDays(credits: $0, transactions: transactions) }
+    }
+
+    var ringFraction: Double {
+        credits.map { Metrics.ringFraction(credits: $0, transactions: transactions, balances: balancePoints) } ?? 0
+    }
+
+    var runwayText: String {
+        switch CreditFormat.runway(runwayDays) {
+        case .unknown: return "—"
+        case .underOneDay: return t("runway.under_day")
+        case .days(let n): return t(n == 1 ? "runway.day" : "runway.days", n)
+        case .overMonth: return t("runway.over", CreditFormat.runwayCap)
+        }
+    }
+
+    var ringCaption: String {
+        plan.isEmpty ? t("label.credits") : "\(t("label.credits")) · \(plan.capitalized)"
     }
 
     /// Shown when the selected window reaches further back than the data does,
@@ -59,14 +123,16 @@ final class CreditsStore: ObservableObject {
     var coverageNote: String? {
         guard let c = Aggregation.coverage(transactions), c.isTruncated(for: window) else { return nil }
         let f = DateFormatter()
-        f.locale = Locale(identifier: language.localeIdentifier)
+        f.locale = locale
         f.dateFormat = c.days < 1 ? "HH:mm" : "d. MMM"
         return t("label.coverage", f.string(from: c.oldest))
     }
+
     var menuBarTitle: String {
         guard let c = credits else { return " –" }
         return " \(Int(c.rounded()))"
     }
+
     var isLow: Bool {
         guard let c = credits else { return false }
         return c < config.warnBelowCredits
@@ -80,17 +146,46 @@ final class CreditsStore: ObservableObject {
         }
     }
 
-    // MARK: State transitions (call on main queue only)
+    // MARK: State transitions
 
-    /// Show last known data immediately at launch, marked stale.
-    func loadCached() {
+    /// Points every per-account field at the active account, showing its
+    /// cached figures at once (marked stale) while the refresh runs.
+    func loadActive() {
+        credits = nil
+        plan = ""
+        email = ""
+        transactions = []
+        balancePoints = []
+        lastUpdated = nil
+        isStale = true
+        breakdownStale = false
+        isLoading = false
+        errorMessage = nil
+        needsAuth = false
+        needsWorkspace = false
+        workspaces = []
+        workspaceError = nil
+        isWorkspaceBusy = false
+
+        guard let account = registry.active else {
+            history = nil
+            needsAuth = true
+            publishSnapshot()
+            return
+        }
+        let files = HistoryFiles(dir: accountFiles.historyDir(for: account.id))
+        history = files
         transactions = files.loadTransactions()
         balancePoints = files.loadBalance()
-        if let last = balancePoints.last {
-            credits = last.credits
-            lastUpdated = last.timestamp
-            isStale = true
-        }
+        credits = balancePoints.last?.credits ?? account.lastCredits
+        lastUpdated = balancePoints.last?.timestamp ?? account.lastUpdated
+        plan = account.plan ?? ""
+        email = account.email ?? ""
+    }
+
+    func showSignedOut() {
+        isLoading = false
+        needsAuth = true
     }
 
     func apply(status: AccountStatus) {
@@ -105,23 +200,26 @@ final class CreditsStore: ObservableObject {
         cliIssue = nil
         needsWorkspace = false
         workspaceError = nil
+        if let id = registry.activeID {
+            registry = registry.updating(id, status: status, at: Date())
+        }
         let pts = BalanceHistory.appendPrune(
             balancePoints,
             adding: BalancePoint(timestamp: Date(), credits: status.credits))
         balancePoints = pts
-        files.saveBalance(pts)
+        history?.saveBalance(pts)
     }
 
     func apply(newTransactions: [Transaction]) {
         let merged = HistoryMerge.merge(existing: transactions, new: newTransactions)
         transactions = merged
-        files.saveTransactions(merged)
+        history?.saveTransactions(merged)
     }
 
     func fail(_ message: String) {
         isLoading = false
         isStale = true
-        let msg = L10n.strings[message] != nil ? t(message) : message
+        let msg = localized(message)
         // A missing CLI, an unselected workspace and an auth failure are all
         // recoverable in-app, via their own buttons — so each gets its own UI
         // state instead of a generic error box the user cannot act on.
@@ -129,6 +227,9 @@ final class CreditsStore: ObservableObject {
         needsWorkspace = !needsCLI && WorkspaceState.isMissingSelection(message)
         needsAuth = !needsCLI && !needsWorkspace && AuthState.isAuthFailure(message)
         errorMessage = (needsCLI || needsWorkspace || needsAuth) ? nil : msg
+        if let id = registry.activeID {
+            registry = registry.failing(id, message: msg)
+        }
         publishSnapshot(error: msg)
     }
 
@@ -138,6 +239,7 @@ final class CreditsStore: ObservableObject {
         let top = breakdown.prefix(3).map {
             CreditsSnapshot.Model(name: $0.name, credits: $0.creditsSpent, generations: $0.generations)
         }
+        let hasFigures = credits != nil
         let snap = CreditsSnapshot(
             credits: credits ?? 0,
             plan: plan,
@@ -145,7 +247,11 @@ final class CreditsStore: ObservableObject {
             windowLabel: windowLabel(window),
             warnBelow: config.warnBelowCredits,
             updatedAt: lastUpdated ?? Date(),
-            error: error)
+            error: error,
+            todaySpent: hasFigures ? todaySpent : nil,
+            runwayDays: runwayDays,
+            ringFraction: hasFigures ? ringFraction : nil,
+            accountLabel: registry.active.map(label(for:)))
         SharedStore.write(snap)
         WidgetCenter.shared.reloadAllTimelines()
     }
