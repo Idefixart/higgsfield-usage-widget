@@ -24,9 +24,17 @@ public struct CreditsSnapshot: Codable {
     public var warnBelow: Double
     public var updatedAt: Date
     public var error: String?
+    // Added with the redesign. Optional, so a snapshot written by an older
+    // build still decodes until the app writes the next one.
+    public var todaySpent: Double?
+    public var runwayDays: Double?
+    public var ringFraction: Double?
+    public var accountLabel: String?
 
     public init(credits: Double, plan: String, topModels: [Model], windowLabel: String,
-                warnBelow: Double, updatedAt: Date, error: String?) {
+                warnBelow: Double, updatedAt: Date, error: String?,
+                todaySpent: Double? = nil, runwayDays: Double? = nil,
+                ringFraction: Double? = nil, accountLabel: String? = nil) {
         self.credits = credits
         self.plan = plan
         self.topModels = topModels
@@ -34,16 +42,21 @@ public struct CreditsSnapshot: Codable {
         self.warnBelow = warnBelow
         self.updatedAt = updatedAt
         self.error = error
+        self.todaySpent = todaySpent
+        self.runwayDays = runwayDays
+        self.ringFraction = ringFraction
+        self.accountLabel = accountLabel
     }
 
     public static let placeholder = CreditsSnapshot(
         credits: 2451, plan: "creator",
         topModels: [
-            Model(name: "Nano Banana Pro", credits: 486, generations: 243),
-            Model(name: "Seedance 2.0", credits: 240, generations: 12),
+            Model(name: "Seedance 2.5", credits: 486, generations: 12),
+            Model(name: "Nano Banana Pro", credits: 240, generations: 120),
             Model(name: "Kling 3.0", credits: 180, generations: 9),
         ],
-        windowLabel: "7d", warnBelow: 500, updatedAt: Date(), error: nil)
+        windowLabel: "7D", warnBelow: 500, updatedAt: Date(), error: nil,
+        todaySpent: 42, runwayDays: 18, ringFraction: 0.62, accountLabel: "studio")
 }
 
 public enum SharedStore {

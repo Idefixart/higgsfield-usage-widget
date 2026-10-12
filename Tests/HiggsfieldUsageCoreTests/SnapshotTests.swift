@@ -28,6 +28,40 @@ final class SnapshotTests: XCTestCase {
         XCTAssertEqual(back.updatedAt, Date(timeIntervalSince1970: 1_785_239_275))
     }
 
+    func testNewFieldsRoundtrip() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("credits-snapshot.json")
+        var snap = makeSnapshot()
+        snap.todaySpent = 0.25
+        snap.runwayDays = 2.4
+        snap.ringFraction = 0.02
+        snap.accountLabel = "renelt"
+
+        SharedStore.write(snap, to: url)
+        let back = try XCTUnwrap(SharedStore.read(from: url))
+        XCTAssertEqual(back.todaySpent, 0.25)
+        XCTAssertEqual(back.runwayDays, 2.4)
+        XCTAssertEqual(back.ringFraction, 0.02)
+        XCTAssertEqual(back.accountLabel, "renelt")
+    }
+
+    func testSnapshotFromOlderBuildStillDecodes() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("credits-snapshot.json")
+        let legacy = #"{"credits":11.78,"plan":"creator","topModels":[],"windowLabel":"All","warnBelow":500,"updatedAt":"2026-10-12T10:52:39Z"}"#
+        try Data(legacy.utf8).write(to: url)
+
+        let back = try XCTUnwrap(SharedStore.read(from: url))
+        XCTAssertEqual(back.credits, 11.78)
+        XCTAssertNil(back.todaySpent)
+        XCTAssertNil(back.runwayDays)
+        XCTAssertNil(back.ringFraction)
+        XCTAssertNil(back.accountLabel)
+    }
+
     func testWriteCreatesMissingDirectory() {
         let dir = tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
