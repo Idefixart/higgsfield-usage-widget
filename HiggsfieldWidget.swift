@@ -2,23 +2,6 @@ import WidgetKit
 import SwiftUI
 import AppKit
 
-private extension Color {
-    /// Higgsfield brand lime (`--color-lime`). Darkened in light mode, where
-    /// the neon original is unreadable as text. Mirrors the app's definition —
-    /// the widget links only the Foundation-only core, not the app sources.
-    static let hfLime = Color(nsColor: NSColor(name: "hfLime") { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 209 / 255, green: 254 / 255, blue: 23 / 255, alpha: 1)   // #D1FE17
-            : NSColor(srgbRed: 104 / 255, green: 133 / 255, blue: 0 / 255, alpha: 1)    // #688500
-    })
-
-    static let hfLimeSolid = Color(red: 209 / 255, green: 254 / 255, blue: 23 / 255)
-}
-
-private func fmt(_ v: Double) -> String {
-    v == v.rounded() ? String(format: "%.0f", v) : String(format: "%.1f", v)
-}
-
 // MARK: - Timeline
 
 struct CreditsEntry: TimelineEntry {
@@ -32,7 +15,8 @@ struct CreditsProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (CreditsEntry) -> Void) {
-        completion(CreditsEntry(date: Date(), snapshot: SharedStore.read() ?? .placeholder))
+        let snap: CreditsSnapshot = context.isPreview ? .placeholder : (SharedStore.read() ?? .placeholder)
+        completion(CreditsEntry(date: Date(), snapshot: snap))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<CreditsEntry>) -> Void) {
@@ -45,6 +29,30 @@ struct CreditsProvider: TimelineProvider {
     }
 }
 
+// MARK: - Text
+
+/// The widget runs in its own process and cannot see the app's language
+/// setting, so it follows the system language.
+private enum WidgetText {
+    static var isGerman: Bool { Locale.current.language.languageCode?.identifier == "de" }
+
+    static let credits = "Credits"
+
+    static func runway(_ days: Double?) -> String {
+        switch CreditFormat.runway(days) {
+        case .unknown:
+            return isGerman ? "Kein Verbrauch" : "No recent spend"
+        case .underOneDay:
+            return isGerman ? "Reicht <1 Tag" : "Runway <1 day"
+        case .days(let n):
+            return isGerman ? "Reicht ~\(n) \(n == 1 ? "Tag" : "Tage")" : "Runway ~\(n) \(n == 1 ? "day" : "days")"
+        case .overMonth:
+            let cap = CreditFormat.runwayCap
+            return isGerman ? "Reicht \(cap)+ Tage" : "Runway \(cap)+ days"
+        }
+    }
+}
+
 // MARK: - Pieces
 
 /// The extension has its own bundle, so it carries its own copy of the glyph.
@@ -53,7 +61,18 @@ private let brandLogo: NSImage? = {
     return NSImage(contentsOf: url)
 }()
 
+private func isLow(_ s: CreditsSnapshot) -> Bool { s.credits < s.warnBelow }
+
+private func runwayColor(_ days: Double?) -> Color {
+    guard let days else { return HF.textSecondary }
+    if days < 3 { return HF.danger }
+    if days < 7 { return HF.warning }
+    return HF.textSecondary
+}
+
 private struct Header: View {
+    let accountLabel: String?
+
     var body: some View {
         HStack(spacing: 5) {
             Group {
@@ -62,22 +81,54 @@ private struct Header: View {
                         .resizable()
                         .renderingMode(.template)
                         .aspectRatio(contentMode: .fit)
-                        .frame(height: 12)
+                        .frame(height: 11)
                 } else {
                     Image(systemName: "bolt.fill")
-                        .font(.system(size: 11))
+                        .font(.system(size: 10))
                 }
             }
-            .foregroundColor(.hfLime)
+            .foregroundStyle(HF.lime)
             Text("Higgsfield")
-                .font(.system(size: 12, weight: .semibold))
-            Spacer()
+                .font(HFFont.ui(11, .semibold))
+                .foregroundStyle(HF.textSecondary)
+            Spacer(minLength: 4)
+            if let first = accountLabel?.first {
+                Text(String(first).uppercased())
+                    .font(HFFont.ui(9, .semibold))
+                    .foregroundStyle(HF.onLime)
+                    .frame(width: 16, height: 16)
+                    .background(HF.lime, in: Circle())
+            }
         }
     }
 }
 
-private func creditsColor(_ snap: CreditsSnapshot) -> Color {
-    snap.credits < snap.warnBelow ? .red : .hfLime
+private struct Ring: View {
+    let snapshot: CreditsSnapshot
+    var lineWidth: CGFloat = 8
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(HF.surfaceRaised, lineWidth: lineWidth)
+            Circle()
+                .trim(from: 0, to: max(0.012, snapshot.ringFraction ?? 1))
+                .stroke(isLow(snapshot) ? HF.danger : HF.lime,
+                        style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            VStack(spacing: 1) {
+                Text(CreditFormat.credits(snapshot.credits))
+                    .font(HFFont.mono(20))
+                    .foregroundStyle(isLow(snapshot) ? HF.danger : HF.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                Text(WidgetText.credits)
+                    .font(HFFont.ui(9))
+                    .foregroundStyle(HF.textSecondary)
+            }
+            .padding(.horizontal, lineWidth + 8)
+        }
+    }
 }
 
 private struct ModelMini: View {
@@ -88,91 +139,70 @@ private struct ModelMini: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline) {
                 Text(model.name)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(HFFont.ui(10, .medium))
+                    .foregroundStyle(HF.textPrimary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Text("\(fmt(model.credits)) cr · \(model.generations)")
-                    .font(.system(size: 9, weight: .semibold, design: .rounded))
-                    .foregroundColor(.secondary)
+                Text(CreditFormat.credits(model.credits))
+                    .font(HFFont.mono(9, .regular))
+                    .foregroundStyle(HF.textSecondary)
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.10))
+                    Capsule().fill(HF.surfaceRaised)
                     Capsule()
-                        .fill(LinearGradient(colors: [Color.hfLimeSolid.opacity(0.65), .hfLime],
-                                             startPoint: .leading, endPoint: .trailing))
-                        .frame(width: max(3, geo.size.width * CGFloat(maxCredits > 0 ? model.credits / maxCredits : 0)))
+                        .fill(HF.lime)
+                        .frame(width: max(4, geo.size.width * CGFloat(maxCredits > 0 ? model.credits / maxCredits : 0)))
                 }
             }
-            .frame(height: 5)
+            .frame(height: 4)
         }
     }
 }
 
-// MARK: - Small
+// MARK: - Families
 
 private struct SmallView: View {
     let snapshot: CreditsSnapshot
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Header()
+        VStack(alignment: .leading, spacing: 3) {
+            Header(accountLabel: snapshot.accountLabel)
             Spacer(minLength: 0)
-            Text("Credits")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundColor(.secondary)
-                .textCase(.uppercase)
-            Text(fmt(snapshot.credits))
-                .font(.system(size: 34, weight: .bold, design: .rounded))
-                .foregroundColor(creditsColor(snapshot))
-                .minimumScaleFactor(0.5)
+            Text(WidgetText.credits)
+                .font(HFFont.ui(10, .medium))
+                .foregroundStyle(HF.textSecondary)
+            Text(CreditFormat.credits(snapshot.credits))
+                .font(HFFont.mono(30))
+                .foregroundStyle(isLow(snapshot) ? HF.danger : HF.textPrimary)
                 .lineLimit(1)
-            if !snapshot.plan.isEmpty {
-                Text(snapshot.plan.capitalized)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(.hfLime)
-            }
+                .minimumScaleFactor(0.5)
+            Text(WidgetText.runway(snapshot.runwayDays))
+                .font(HFFont.ui(10, .medium))
+                .foregroundStyle(runwayColor(snapshot.runwayDays))
+                .lineLimit(1)
         }
     }
 }
-
-// MARK: - Medium
 
 private struct MediumView: View {
     let snapshot: CreditsSnapshot
 
     var body: some View {
-        HStack(alignment: .top, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Header()
+        HStack(spacing: 14) {
+            Ring(snapshot: snapshot)
+                .frame(width: 112, height: 112)
+            VStack(alignment: .leading, spacing: 7) {
+                Header(accountLabel: snapshot.accountLabel)
+                let maxCredits = snapshot.topModels.map(\.credits).max() ?? 1
+                ForEach(Array(snapshot.topModels.prefix(3).enumerated()), id: \.offset) { _, model in
+                    ModelMini(model: model, maxCredits: maxCredits)
+                }
                 Spacer(minLength: 0)
-                Text("Credits")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(.secondary)
-                    .textCase(.uppercase)
-                Text(fmt(snapshot.credits))
-                    .font(.system(size: 36, weight: .bold, design: .rounded))
-                    .foregroundColor(creditsColor(snapshot))
-                    .minimumScaleFactor(0.5)
+                Text(WidgetText.runway(snapshot.runwayDays))
+                    .font(HFFont.ui(10, .medium))
+                    .foregroundStyle(runwayColor(snapshot.runwayDays))
                     .lineLimit(1)
-                if !snapshot.plan.isEmpty {
-                    Text(snapshot.plan.capitalized)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(.hfLime)
-                }
-            }
-            .frame(width: 118, alignment: .leading)
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text(snapshot.windowLabel)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(.secondary)
-                    .textCase(.uppercase)
-                let maxCr = snapshot.topModels.map(\.credits).max() ?? 1
-                ForEach(Array(snapshot.topModels.prefix(3).enumerated()), id: \.offset) { _, m in
-                    ModelMini(model: m, maxCredits: maxCr)
-                }
-                Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -192,7 +222,8 @@ struct HiggsfieldWidgetEntryView: View {
             default: MediumView(snapshot: entry.snapshot)
             }
         }
-        .containerBackground(.fill.tertiary, for: .widget)
+        .environment(\.colorScheme, .dark)
+        .containerBackground(HF.surface, for: .widget)
     }
 }
 
@@ -204,7 +235,7 @@ struct HiggsfieldUsageWidget: Widget {
             HiggsfieldWidgetEntryView(entry: entry)
         }
         .configurationDisplayName("Higgsfield Usage")
-        .description("Your Higgsfield credit balance and top model spend at a glance.")
+        .description("Your Higgsfield credits, runway and top model spend.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
