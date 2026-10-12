@@ -6,6 +6,8 @@ import Foundation
 /// so installing the CLI in a terminal is picked up without a restart.
 enum NodeToolchain {
     private static var cache: [String: String] = [:]
+    /// Lookups run from the main thread and from CLI queues alike.
+    private static let lock = NSLock()
 
     /// npm can be pointed at any global prefix (`npm config set prefix`), which
     /// no fixed list can predict — so after an install we ask npm where it put
@@ -16,6 +18,8 @@ enum NodeToolchain {
     }
 
     static func locate(_ tool: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
         let fm = FileManager.default
         if let hit = cache[tool], fm.isExecutableFile(atPath: hit) { return hit }
         let hit = searchDirectories()
@@ -27,7 +31,11 @@ enum NodeToolchain {
         return hit
     }
 
-    static func forgetCachedPaths() { cache.removeAll() }
+    static func forgetCachedPaths() {
+        lock.lock()
+        cache.removeAll()
+        lock.unlock()
+    }
 
     private static func searchDirectories() -> [String] {
         let fm = FileManager.default
@@ -63,8 +71,39 @@ enum NodeToolchain {
 final class HiggsfieldCLI {
     let home: URL
 
+    /// Every command for this account runs here, one at a time. When the
+    /// CLI renews its session it rotates the refresh token; two processes
+    /// doing that at once leave one holding a dead token, and the CLI then
+    /// deletes the credentials outright.
+    private let queue: DispatchQueue
+    /// Touched on `queue` only.
+    private var isRetired = false
+
     init(home: URL) {
         self.home = home
+        self.queue = DispatchQueue(label: "higgsfield.cli.\(home.lastPathComponent)")
+    }
+
+    /// Ends this account's CLI for good: queued commands fail without
+    /// running, and once any in-flight one has exited the home is deleted
+    /// again — a process already running at sign-out may have written a
+    /// rotated token back into it.
+    func retire() {
+        queue.async { [self] in
+            isRetired = true
+            try? FileManager.default.removeItem(at: home)
+        }
+    }
+
+    /// Replaces this account's session with a fresher one staged elsewhere
+    /// (an account signed in twice), after any in-flight command has exited.
+    func adoptSession(from staged: URL) {
+        queue.async { [home] in
+            let fm = FileManager.default
+            try? fm.removeItem(at: home)
+            try? fm.createDirectory(at: home.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? fm.moveItem(at: staged, to: home)
+        }
     }
 
     static func find() -> String? {
@@ -184,8 +223,12 @@ final class HiggsfieldCLI {
             completion(.failure(CLIError.missing))
             return
         }
-        let env = environment()
-        DispatchQueue.global().async {
+        queue.async { [self] in
+            guard !isRetired else {
+                completion(.failure(CLIError.failed("error.auth")))
+                return
+            }
+            let env = environment()
             let p = Process()
             p.executableURL = URL(fileURLWithPath: bin)
             p.arguments = args + ["--json", "--no-color"]

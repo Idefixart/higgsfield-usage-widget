@@ -195,4 +195,28 @@ final class AccountFilesTests: XCTestCase {
     func testLoadOrMigrateEmptyWhenNothingExists() {
         XCTAssertEqual(AccountBootstrap.loadOrMigrate(files: files) { _ in "new" }, AccountRegistry())
     }
+
+    func testFailedHomeMoveLeavesLegacyForNextLaunch() throws {
+        try touch(files.legacyCLIHome.appendingPathComponent("f"))
+        // An occupied destination makes the move fail.
+        try touch(files.cliHome(for: "first").appendingPathComponent("occupied"))
+
+        XCTAssertEqual(AccountBootstrap.loadOrMigrate(files: files) { _ in "first" }, AccountRegistry())
+        XCTAssertNil(files.load())
+        XCTAssertTrue(fm.fileExists(atPath: files.legacyCLIHome.appendingPathComponent("f").path))
+    }
+
+    func testUnfinishedSignInsAreDropped() throws {
+        let registry = AccountRegistry()
+            .adding(Account(id: "done", email: "a@b.c"))
+            .adding(Account(id: "pending"))
+            .adding(Account(id: "migrated"), activate: false)
+        try touch(files.historyDir(for: "pending").appendingPathComponent("f"))
+
+        let kept = AccountBootstrap.droppingUnfinished(registry, files: files) { $0 == "migrated" }
+
+        XCTAssertEqual(kept.accounts.map(\.id), ["done", "migrated"])
+        XCTAssertEqual(kept.activeID, "done")
+        XCTAssertFalse(fm.fileExists(atPath: files.historyDir(for: "pending").path))
+    }
 }

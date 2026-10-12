@@ -16,6 +16,9 @@ final class UsageSession {
     /// discarded again if the sign-in fails or is cancelled.
     private var pendingAccountID: String?
     private var accountBeforeAdding: String?
+    /// Accounts with a status-plus-paging chain or a balance call underway.
+    private var activeRefreshes = Set<String>()
+    private var balanceRefreshes = Set<String>()
 
     /// Page size is capped at 100 by the API. A busy day can fill that in
     /// hours, which makes the 7d/30d/All windows collapse onto identical
@@ -63,20 +66,33 @@ final class UsageSession {
 
     private func refreshActive(_ id: String) {
         store.isLoading = true
+        // One chain per account: a timer tick mid-paging must not start a
+        // second one over the same history.
+        guard activeRefreshes.insert(id).inserted else { return }
         cli(id).run(["account", "status"]) { [weak self] result in
             DispatchQueue.main.async {
+                guard let self else { return }
                 // A switch while the call ran makes this answer irrelevant.
-                guard let self, self.store.registry.activeID == id else { return }
+                guard self.store.registry.activeID == id else {
+                    self.activeRefreshes.remove(id)
+                    return
+                }
                 switch result {
                 case .success(let data):
                     guard let status = try? APIDecode.status(from: data) else {
+                        self.activeRefreshes.remove(id)
                         self.store.fail("error.invalid_json")
                         return
                     }
-                    if self.mergeIfDuplicate(id, email: status.email) { return }
+                    if self.store.registry.existingAccount(email: status.email, excluding: id) != nil {
+                        self.activeRefreshes.remove(id)
+                        self.mergeDuplicate(id, email: status.email)
+                        return
+                    }
                     self.store.apply(status: status)
                     self.fetchTransactionPage(id, cursor: nil, page: 1, collected: [])
                 case .failure(let error):
+                    self.activeRefreshes.remove(id)
                     self.store.fail(error.localizedDescription)
                 }
             }
@@ -84,9 +100,12 @@ final class UsageSession {
     }
 
     private func refreshBalance(_ id: String) {
+        guard balanceRefreshes.insert(id).inserted else { return }
         cli(id).run(["account", "status"]) { [weak self] result in
             DispatchQueue.main.async {
-                guard let self, self.store.registry.index(of: id) != nil else { return }
+                guard let self else { return }
+                self.balanceRefreshes.remove(id)
+                guard self.store.registry.index(of: id) != nil else { return }
                 switch result {
                 case .success(let data):
                     if let status = try? APIDecode.status(from: data) {
@@ -108,12 +127,16 @@ final class UsageSession {
 
         cli(id).run(args) { [weak self] result in
             DispatchQueue.main.async {
-                guard let self, self.store.registry.activeID == id else { return }
+                guard let self else { return }
+                guard self.store.registry.activeID == id else {
+                    self.activeRefreshes.remove(id)
+                    return
+                }
                 guard case .success(let data) = result,
                       let fetched = try? APIDecode.transactionPage(from: data) else {
                     // A failed first page means no fresh breakdown at all; a
                     // failed later page just means less depth than hoped.
-                    self.finishTransactions(collected, stale: collected.isEmpty)
+                    self.finishTransactions(id, collected, stale: collected.isEmpty)
                     return
                 }
 
@@ -132,7 +155,7 @@ final class UsageSession {
                       !deepEnough,
                       page < Self.maxPages
                 else {
-                    self.finishTransactions(merged, stale: false)
+                    self.finishTransactions(id, merged, stale: false)
                     return
                 }
                 self.fetchTransactionPage(id, cursor: next, page: page + 1, collected: merged)
@@ -140,7 +163,8 @@ final class UsageSession {
         }
     }
 
-    private func finishTransactions(_ txs: [Transaction], stale: Bool) {
+    private func finishTransactions(_ id: String, _ txs: [Transaction], stale: Bool) {
+        activeRefreshes.remove(id)
         store.isLoading = false
         if !txs.isEmpty { store.apply(newTransactions: txs) }
         store.breakdownStale = stale
@@ -180,6 +204,15 @@ final class UsageSession {
 
     func signOut(_ id: String) {
         store.isAccountMenuOpen = false
+        // Signing out an account still mid sign-in is a cancel: the login's
+        // completion then drops it and returns to the previous account.
+        if id == pendingAccountID, store.isSigningIn {
+            cancelSignIn()
+            return
+        }
+        // A re-login of an existing account must not land its token in a
+        // home that is about to be deleted.
+        if loginAccountID == id { cancelSignIn() }
         let wasActive = store.registry.activeID == id
         discard(id)
         if wasActive {
@@ -194,6 +227,7 @@ final class UsageSession {
         guard !store.isSigningIn else { return }
         store.isSigningIn = true
         store.errorMessage = nil
+        didCancelSignIn = false
         let runner = cli(id)
         loginCLI = runner
         loginAccountID = id
@@ -205,6 +239,9 @@ final class UsageSession {
                 self.loginAccountID = nil
                 switch result {
                 case .success:
+                    // A cancel that raced the browser callback lost; the
+                    // flag must not swallow the next real failure.
+                    self.didCancelSignIn = false
                     if self.pendingAccountID == id { self.pendingAccountID = nil }
                     self.refreshAll()
                 case .failure(let error):
@@ -233,15 +270,23 @@ final class UsageSession {
     }
 
     /// An account added twice — the browser was still signed in to one that
-    /// is already connected — collapses into the existing entry.
-    private func mergeIfDuplicate(_ id: String, email: String) -> Bool {
-        guard let existing = store.registry.existingAccount(email: email, excluding: id) else { return false }
+    /// is already connected — collapses into the existing entry. The new
+    /// sign-in is the fresher session (the old one expiring is often why the
+    /// account was added again), so the existing entry takes it over.
+    private func mergeDuplicate(_ id: String, email: String) {
+        guard let existing = store.registry.existingAccount(email: email, excluding: id) else { return }
+        // Nothing runs against the new home right now — its status call just
+        // returned — so it can be moved out of the way synchronously.
+        let staged = files.supportDir.appendingPathComponent("staged-\(id)", isDirectory: true)
+        if (try? FileManager.default.moveItem(at: files.cliHome(for: id), to: staged)) != nil {
+            cli(existing.id).adoptSession(from: staged)
+        }
         discard(id)
         store.registry = store.registry.activating(existing.id)
         store.loadActive()
         showNotice(store.t("account.duplicate", store.label(for: existing)))
+        // Queued behind the session hand-over on that account's CLI queue.
         refreshActive(existing.id)
-        return true
     }
 
     private func abandonPendingAccount() {
@@ -257,9 +302,15 @@ final class UsageSession {
     }
 
     private func discard(_ id: String) {
-        files.removeData(for: id)
+        // Retire first: queued commands then never run, and a command already
+        // in flight cannot leave a rotated token behind in the deleted home.
+        clis[id]?.retire()
         clis[id] = nil
+        files.removeData(for: id)
+        activeRefreshes.remove(id)
+        balanceRefreshes.remove(id)
         if pendingAccountID == id { pendingAccountID = nil }
+        if accountBeforeAdding == id { accountBeforeAdding = nil }
         store.registry = store.registry.removing(id)
     }
 
@@ -305,7 +356,8 @@ final class UsageSession {
         store.workspaceError = nil
         cli(id).selectWorkspace(id: workspace.id) { [weak self] result in
             DispatchQueue.main.async {
-                guard let self else { return }
+                // Switched away meanwhile: this answer belongs to another account.
+                guard let self, self.store.registry.activeID == id else { return }
                 self.store.isWorkspaceBusy = false
                 switch result {
                 case .success:
@@ -322,7 +374,7 @@ final class UsageSession {
     private func applyPersonalAccount(_ id: String) {
         cli(id).usePersonalAccount { [weak self] result in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.store.registry.activeID == id else { return }
                 self.store.isWorkspaceBusy = false
                 switch result {
                 case .success: self.refreshAll()

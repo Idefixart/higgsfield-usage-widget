@@ -63,6 +63,18 @@ private let brandLogo: NSImage? = {
 
 private func isLow(_ s: CreditsSnapshot) -> Bool { s.credits < s.warnBelow }
 
+/// Signed out, or nothing loaded yet: the app then publishes an error and no
+/// figures. Snapshots from older builds carry figures without a ring.
+private func hasFigures(_ s: CreditsSnapshot) -> Bool { s.ringFraction != nil || s.error == nil }
+
+private func creditsText(_ s: CreditsSnapshot) -> String {
+    hasFigures(s) ? CreditFormat.credits(s.credits) : "\u{2014}"
+}
+
+private func statusLine(_ s: CreditsSnapshot) -> String {
+    hasFigures(s) ? WidgetText.runway(s.runwayDays) : (s.error ?? "")
+}
+
 private func runwayColor(_ days: Double?) -> Color {
     guard let days else { return HF.textSecondary }
     if days < 3 { return HF.danger }
@@ -117,7 +129,7 @@ private struct Ring: View {
                         style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             VStack(spacing: 1) {
-                Text(CreditFormat.credits(snapshot.credits))
+                Text(creditsText(snapshot))
                     .font(HFFont.mono(20))
                     .foregroundStyle(isLow(snapshot) ? HF.danger : HF.textPrimary)
                     .lineLimit(1)
@@ -172,12 +184,12 @@ private struct SmallView: View {
             Text(WidgetText.credits)
                 .font(HFFont.ui(10, .medium))
                 .foregroundStyle(HF.textSecondary)
-            Text(CreditFormat.credits(snapshot.credits))
+            Text(creditsText(snapshot))
                 .font(HFFont.mono(30))
                 .foregroundStyle(isLow(snapshot) ? HF.danger : HF.textPrimary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
-            Text(WidgetText.runway(snapshot.runwayDays))
+            Text(statusLine(snapshot))
                 .font(HFFont.ui(10, .medium))
                 .foregroundStyle(runwayColor(snapshot.runwayDays))
                 .lineLimit(1)
@@ -199,7 +211,7 @@ private struct MediumView: View {
                     ModelMini(model: model, maxCredits: maxCredits)
                 }
                 Spacer(minLength: 0)
-                Text(WidgetText.runway(snapshot.runwayDays))
+                Text(statusLine(snapshot))
                     .font(HFFont.ui(10, .medium))
                     .foregroundStyle(runwayColor(snapshot.runwayDays))
                     .lineLimit(1)

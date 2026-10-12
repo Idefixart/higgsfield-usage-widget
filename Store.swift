@@ -19,7 +19,9 @@ final class CreditsStore: ObservableObject {
     @Published var email = ""
     @Published var transactions: [Transaction] = []
     @Published var balancePoints: [BalancePoint] = []
-    @Published var window: StatsWindow = .days7 { didSet { persistWindow() } }
+    @Published var window: StatsWindow = .days7 {
+        didSet { if window != oldValue { persistWindow() } }
+    }
     @Published var lastUpdated: Date?
     @Published var isStale = true
     @Published var breakdownStale = false
@@ -125,7 +127,9 @@ final class CreditsStore: ObservableObject {
         let f = DateFormatter()
         f.locale = locale
         f.dateFormat = c.days < 1 ? "HH:mm" : "d. MMM"
-        return t("label.coverage", f.string(from: c.oldest))
+        // "All" is by definition as long as the history, so it only says
+        // where that starts; the fixed windows say they are cut short.
+        return t(window == .all ? "label.coverage_all" : "label.coverage", f.string(from: c.oldest))
     }
 
     var menuBarTitle: String {
@@ -170,7 +174,7 @@ final class CreditsStore: ObservableObject {
         guard let account = registry.active else {
             history = nil
             needsAuth = true
-            publishSnapshot()
+            publishSnapshot(error: t("auth.title"))
             return
         }
         let files = HistoryFiles(dir: accountFiles.historyDir(for: account.id))
@@ -236,6 +240,9 @@ final class CreditsStore: ObservableObject {
     // MARK: Widget snapshot
 
     func publishSnapshot(error: String? = nil) {
+        // Nothing to say yet (launch, before the first figures load): keep the
+        // last good snapshot instead of flashing 0 credits on the desktop.
+        guard credits != nil || error != nil else { return }
         let top = breakdown.prefix(3).map {
             CreditsSnapshot.Model(name: $0.name, credits: $0.creditsSpent, generations: $0.generations)
         }

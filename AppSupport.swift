@@ -81,6 +81,7 @@ enum L10n {
         "label.loading":           [.en: "Loading credits…", .de: "Lade Credits…"],
         "label.no_data":           [.en: "No spend in this window", .de: "Kein Verbrauch in diesem Zeitraum"],
         "label.coverage":          [.en: "History starts %@ — shorter than this window", .de: "Verlauf beginnt %@ — kürzer als dieser Zeitraum"],
+        "label.coverage_all":      [.en: "History since %@", .de: "Verlauf seit %@"],
         "label.stale_breakdown":   [.en: "Couldn't refresh model spend — showing the last known figures.", .de: "Model-Verbrauch nicht aktualisiert — zeigt den letzten Stand."],
         "section.models":          [.en: "Spend by model", .de: "Verbrauch nach Modell"],
         "tile.today":              [.en: "Today", .de: "Heute"],

@@ -13,7 +13,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.window = StatsWindow(rawValue: config.statsWindow) ?? .days7
         // Upgrading from the single-account layout turns the existing
         // session into the first account, so nobody has to sign in again.
-        store.registry = AccountBootstrap.loadOrMigrate(files: files)
+        // An account whose browser sign-in never finished (the app quit
+        // meanwhile) has no session; dropping it avoids a phantom entry.
+        store.registry = AccountBootstrap.droppingUnfinished(
+            AccountBootstrap.loadOrMigrate(files: files), files: files
+        ) { AccountBootstrap.hasSession($0, files: files) }
         store.loadActive()
         installEditMenu(quitTitle: store.t("action.quit"))
         controller = MenuBarController(store: store, session: UsageSession(store: store, files: files))

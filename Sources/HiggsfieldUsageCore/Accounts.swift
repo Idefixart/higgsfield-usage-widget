@@ -223,8 +223,13 @@ public enum AccountBootstrap {
 
         let id = makeID(AccountRegistry())
         let moves = migrationMoves(files: files, id: id) { fm.fileExists(atPath: $0.path) }
-        if !moves.isEmpty {
-            for move in moves {
+        if let home = moves.first {
+            // The session is what matters. If it cannot move, save nothing:
+            // a saved registry would stop the migration from ever being
+            // retried, stranding the legacy session.
+            try? fm.createDirectory(at: home.to.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard (try? fm.moveItem(at: home.from, to: home.to)) != nil else { return AccountRegistry() }
+            for move in moves.dropFirst() {
                 try? fm.createDirectory(at: move.to.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try? fm.moveItem(at: move.from, to: move.to)
             }
@@ -240,5 +245,25 @@ public enum AccountBootstrap {
         let adopted = orphans.reduce(AccountRegistry()) { $0.adding(Account(id: $1), activate: false) }
         files.save(adopted)
         return adopted
+    }
+
+    /// Whether the CLI ever stored a session in this account's home.
+    public static func hasSession(_ id: String, files: AccountFiles) -> Bool {
+        let credentials = files.cliHome(for: id).appendingPathComponent(".config/higgsfield/credentials.json")
+        return FileManager.default.fileExists(atPath: credentials.path)
+    }
+
+    /// Drops accounts whose browser sign-in never finished — the app quit
+    /// mid sign-in, say. They have no email yet and no session; left in
+    /// place they would greet the next launch as a phantom account. A
+    /// migrated account has no email yet either, but it has a session.
+    public static func droppingUnfinished(_ registry: AccountRegistry, files: AccountFiles,
+                                          hasSession: (String) -> Bool) -> AccountRegistry {
+        registry.accounts
+            .filter { $0.email == nil && !hasSession($0.id) }
+            .reduce(registry) { kept, account in
+                files.removeData(for: account.id)
+                return kept.removing(account.id)
+            }
     }
 }

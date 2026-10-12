@@ -22,13 +22,17 @@ final class SettingsWindowController {
             self?.window?.close()
             self?.window = nil
         }
-        let w = NSWindow(contentViewController: NSHostingController(rootView: view))
+        let hosting = NSHostingController(rootView: view)
+        let w = NSWindow(contentViewController: hosting)
         w.title = store.t("settings.window_title")
         w.styleMask = [.titled, .closable, .fullSizeContentView]
         w.titlebarAppearsTransparent = true
         w.appearance = NSAppearance(named: .darkAqua)
         w.backgroundColor = NSColor(HF.page)
         w.isReleasedWhenClosed = false
+        // Size to the content before centring; otherwise the window centres
+        // at its placeholder size and then grows from the top of the screen.
+        w.setContentSize(hosting.view.fittingSize)
         w.center()
         w.makeKeyAndOrderFront(nil)
         NSApp.activate()
@@ -96,14 +100,17 @@ struct SettingsView: View {
             }
 
             section {
-                Toggle(isOn: $autoStart) {
+                HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         title(store.t("settings.autostart"))
                         hint(store.t("settings.autostart_hint"))
                     }
+                    Spacer(minLength: 0)
+                    Toggle(store.t("settings.autostart"), isOn: $autoStart)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(HF.lime)
                 }
-                .toggleStyle(.switch)
-                .tint(HF.lime)
                 .onChange(of: autoStart) { _, newValue in
                     do {
                         try LoginItem.set(newValue)

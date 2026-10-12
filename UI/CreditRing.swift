@@ -21,7 +21,7 @@ struct CreditRing: View {
     var body: some View {
         ZStack {
             Circle()
-                .stroke(HF.surface, lineWidth: Self.stroke)
+                .stroke(HF.surfaceRaised, lineWidth: Self.stroke)
             Circle()
                 .trim(from: 0, to: max(Self.minimumArc, shown))
                 .stroke(tint, style: StrokeStyle(lineWidth: Self.stroke, lineCap: .round))
